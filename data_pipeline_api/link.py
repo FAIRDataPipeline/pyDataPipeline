@@ -1,4 +1,3 @@
-import logging
 import os
 
 from data_pipeline_api import fdp_utils
@@ -13,26 +12,31 @@ def link_write(handle: dict, data_product: str) -> str:
 
     Returns:
         |   path: Path to write data product to.
+
+    Raises:
+        ValueError: The requested data product is not configured for writing.
     """
 
     # Get metadata from handle
     run_metadata = handle["yaml"]["run_metadata"]
     datastore = run_metadata["write_data_store"]
 
-    index = 0
-
     if "write" not in handle["yaml"].keys():
         raise ValueError(
             "Error: Write has not been specified in the given config file"
         )
 
-    # If multiple write blocks exist, find corresponding index for given DP
-    for i in enumerate(handle["yaml"]["write"]):
-        if i[1]["data_product"] == data_product:
-            index = i[0]
+    # If multiple write blocks exist, find the matching data product.
+    write = None
+    for entry in handle["yaml"]["write"]:
+        if entry["data_product"] == data_product:
+            write = entry
+    if write is None:
+        raise ValueError(
+            f"Data product '{data_product}' is not configured for writing"
+        )
 
     # Get metadata from config
-    write = handle["yaml"]["write"][index]
     write_data_product = write["data_product"]
     write_version = write["use"]["version"]
     file_type = write["file_type"]
@@ -80,13 +84,17 @@ def link_write(handle: dict, data_product: str) -> str:
 
 def link_read(handle: dict, data_product: str) -> str:
     """Reads 'read' information in config file, updates handle with relevant
-    metadata and returns path to write data product to.
+    metadata and returns path to read data product from.
 
     Args:
         |   data_product: Specified name of data product in config.
 
     Returns:
-        |   path: Path to write data product to.
+        |   path: Path to read data product from.
+
+    Raises:
+        ValueError: The requested data product is not configured for reading.
+        IndexError: A required registry lookup returned no entries.
     """
 
     # If data product is already in handle, return path
@@ -99,22 +107,15 @@ def link_read(handle: dict, data_product: str) -> str:
             "Error: Read has not been specified in the given config file"
         )
 
-    # Check if data product is in config yaml
-    read_list = [
-        i[1]["data_product"] for i in enumerate(handle["yaml"]["read"])
-    ]
-
-    if data_product not in read_list:
-        logging.info("Read information for data product not in config")
-
-    index = 0
-    # Get index for given data product
-    for i in enumerate(handle["yaml"]["read"]):
-        if i[1]["data_product"] == data_product:
-            index = i[0]
-
-    # Get read info from config
-    read = handle["yaml"]["read"][index]
+    # Find the matching data product; do not fall back to another entry.
+    read = None
+    for entry in handle["yaml"]["read"]:
+        if entry["data_product"] == data_product:
+            read = entry
+    if read is None:
+        raise ValueError(
+            f"Data product '{data_product}' is not configured for reading"
+        )
 
     use = read["use"] if "use" in read else None
 
@@ -127,12 +128,15 @@ def link_read(handle: dict, data_product: str) -> str:
             namespace = use["namespace"]
 
     # Get namespace url and extract id
-    namespace_url = fdp_utils.get_entry(
+    namespace_response = fdp_utils.get_entry(
         url=registry_url,
         endpoint="namespace",
         query={"name": namespace},
         api_version=api_version,
-    )[0]["url"]
+    )
+    if not namespace_response:
+        raise IndexError(f"Namespace '{namespace}' not found in registry")
+    namespace_url = namespace_response[0]["url"]
 
     namespace_id = fdp_utils.extract_id(namespace_url)
 
@@ -154,6 +158,12 @@ def link_read(handle: dict, data_product: str) -> str:
         api_version=api_version,
     )
 
+    if not data_product_response:
+        raise IndexError(
+            f"Data product '{data_product}' version '{version}' not found "
+            f"in registry namespace '{namespace}'"
+        )
+
     object_response = fdp_utils.get_entity(
         url=registry_url,
         endpoint="object",
@@ -163,12 +173,18 @@ def link_read(handle: dict, data_product: str) -> str:
     object_id = fdp_utils.extract_id(object_response["url"])
 
     # Get component url and storage metadata
-    component_url = fdp_utils.get_entry(
+    component_response = fdp_utils.get_entry(
         url=registry_url,
         endpoint="object_component",
         query={"object": object_id},
         api_version=api_version,
-    )[0]["url"]
+    )
+    if not component_response:
+        raise IndexError(
+            f"No component found for registry object {object_id} "
+            f"(data product '{data_product}')"
+        )
+    component_url = component_response[0]["url"]
 
     storage_location_response = fdp_utils.get_entity(
         url=registry_url,
